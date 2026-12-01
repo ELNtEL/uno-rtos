@@ -1,9 +1,4 @@
-// RTOS v1: preemptive round-robin between two tasks on the ATmega328P.
-// Each task has its own stack. Every 10 ms, Timer1 fires a naked ISR that:
-//   1. saves the running task's registers on its stack (SAVE_CONTEXT)
-//   2. stores its SP, switches SP to the other task's stack
-//   3. restores the other task's registers (RESTORE_CONTEXT) and reti's into it
-// Tasks are never called: they are "resumed" from a stack prepared by initStack().
+// RTOS v1.1: preemptive round-robin between N tasks on the ATmega328P.
 
 #define SAVE_CONTEXT() asm volatile( \
   "push r0        \n" \
@@ -38,13 +33,36 @@
 )
 
 #define STACK_SIZE 160
-uint8_t stackA[STACK_SIZE];
-uint8_t stackB[STACK_SIZE];
+#define NUM_TASKS  3
+volatile uint8_t serialMutex = 0;
+void lock(volatile uint8_t *m) {
+  while (1) {
+    noInterrupts();
+    if (*m == 0 ) {
+      *m =1
+      interrupts();
+      return;
+    }
+    interrupts();   
+  }
+}
+void unlock(volatile uint8_t *m){
+  *m =0;
+}
 
-volatile uint16_t savedSP[2];   // each task's saved stack pointer
-volatile uint8_t current = 0;   // 0 = task A, 1 = task B
+// ---------- types first (Arduino quirk) ----------
+
+typedef struct {
+  uint16_t sp;                 // saved stack pointer
+  uint8_t  stack[STACK_SIZE];  // this task's own stack
+} TCB;
+
+TCB tcb[NUM_TASKS];
+volatile uint8_t current = 0;
 
 // ---------- tasks: each one is an infinite loop ----------
+
+
 
 void taskA() {
   DDRB |= (1 << PB5);
@@ -54,20 +72,28 @@ void taskA() {
   }
 }
 
-void taskB() {
-  uint32_t n = 0;
-  while (1) {
-    Serial.println(n++);
-    delay(1000);
-  }
-}
+void taskB(){
+  while(1){
+    lock(&serialMutex);
+    Serial.println("BBBBBBBBBBBBBBBBBBBBBB")
+    unlock(&serialMutex);
+    delay(5);
 
+  
+}}
+void taskC(){
+  while(1){
+    lock(&serialMutex);
+    Serial.println("CCCCCCCCCCCCCCCCCCCCCC");
+    unlock(&serialMutex);
+    delay(5);
+
+  
+}}
 // ---------- RTOS core ----------
 
-// Build a stack that looks like the task was interrupted at its first line:
-// [task address][r0][SREG][r1..r31], written top-down with a fake SP.
-uint16_t initStack(uint8_t *stack, void (*task)()) {
-  uint8_t *p = &stack[STACK_SIZE - 1];
+uint16_t initStack(TCB *t, void (*task)()) {
+  uint8_t *p = &t->stack[STACK_SIZE - 1];
   uint16_t addr = (uint16_t)task;
   *p-- = addr & 0xFF;          // return address, low byte
   *p-- = (addr >> 8) & 0xFF;   // return address, high byte
@@ -76,21 +102,24 @@ uint16_t initStack(uint8_t *stack, void (*task)()) {
   for (int i = 1; i <= 31; i++) {
     *p-- = 0;                  // r1..r31
   }
-  return (uint16_t)p;          // the task's starting SP
+  return (uint16_t)p;
 }
 
 ISR(TIMER1_COMPA_vect, ISR_NAKED) {
   SAVE_CONTEXT();
-  savedSP[current] = SP;
-  current = 1 - current;
-  SP = savedSP[current];
+  tcb[current].sp = SP;        // save the running task's SP
+  current++;                   // next task
+  if (current >= NUM_TASKS) {
+    current = 0;               // wrap around
+  }
+  SP = tcb[current].sp;        // switch to the next task's stack
   RESTORE_CONTEXT();
   asm volatile("reti");
 }
 
 void startFirstTask() __attribute__((naked));
 void startFirstTask() {
-  SP = savedSP[0];
+  SP = tcb[0].sp;              // load task A's stack
   RESTORE_CONTEXT();
   asm volatile("reti");        // jumps into task A, never returns
 }
@@ -98,15 +127,16 @@ void startFirstTask() {
 void setup() {
   Serial.begin(115200);
 
-  savedSP[0] = initStack(stackA, taskA);
-  savedSP[1] = initStack(stackB, taskB);
+  tcb[0].sp = initStack(&tcb[0], taskA);
+  tcb[1].sp = initStack(&tcb[1], taskB);
+  tcb[2].sp = initStack(&tcb[2], taskC);
 
   cli();
   TCCR1A = 0;
   TCCR1B = 0;
   TCNT1  = 0;
-  OCR1A  = 2499;                                        // 10 ms with prescaler 64
-  TCCR1B |= (1 << WGM12) | (1 << CS11) | (1 << CS10);  // CTC, prescaler 64
+  OCR1A  = 2499;                                        // 10 ms, prescaler 64
+  TCCR1B |= (1 << WGM12) | (1 << CS11) | (1 << CS10);
   TIMSK1 |= (1 << OCIE1A);
 
   startFirstTask();
