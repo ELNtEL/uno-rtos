@@ -33,24 +33,8 @@
 )
 
 #define STACK_SIZE 160
-#define NUM_TASKS  3
-volatile uint8_t serialMutex = 0;
-void lock(volatile uint8_t *m) {
-  while (1) {
-    noInterrupts();
-    if (*m == 0 ) {
-      *m =1
-      interrupts();
-      return;
-    }
-    interrupts();   
-  }
-}
-void unlock(volatile uint8_t *m){
-  *m =0;
-}
+#define NUM_TASKS  4
 
-// ---------- types first (Arduino quirk) ----------
 
 typedef struct {
   uint16_t sp;                 // saved stack pointer
@@ -60,7 +44,40 @@ typedef struct {
 TCB tcb[NUM_TASKS];
 volatile uint8_t current = 0;
 
-// ---------- tasks: each one is an infinite loop ----------
+
+
+
+void taskYield() __attribute__((naked));
+void taskYield() {
+  SAVE_CONTEXT();
+  tcb[current].sp = SP;
+  current++;
+  if (current >= NUM_TASKS) {
+    current = 0;
+  }
+  TCNT1 = 0;                  // reset for full time
+  SP = tcb[current].sp;
+  RESTORE_CONTEXT();
+  asm volatile("reti");
+}
+// mutex init 
+volatile uint8_t serialMutex = 0;
+void lock(volatile uint8_t *m) {
+  while (1) {
+    noInterrupts();
+    if (*m == 0 ) {
+      *m =1;
+      interrupts();
+      return;
+    }
+    interrupts();   
+    taskYield();
+  }
+}
+void unlock(volatile uint8_t *m){
+  *m =0;
+}
+
 
 
 
@@ -75,7 +92,7 @@ void taskA() {
 void taskB(){
   while(1){
     lock(&serialMutex);
-    Serial.println("BBBBBBBBBBBBBBBBBBBBBB")
+    Serial.println("BBBBBBBBBBBBBBBBBBBBBB");
     unlock(&serialMutex);
     delay(5);
 
@@ -90,6 +107,12 @@ void taskC(){
 
   
 }}
+
+void taskD(){
+  while(1){
+    taskYield();
+  }
+}
 // ---------- RTOS core ----------
 
 uint16_t initStack(TCB *t, void (*task)()) {
@@ -130,6 +153,7 @@ void setup() {
   tcb[0].sp = initStack(&tcb[0], taskA);
   tcb[1].sp = initStack(&tcb[1], taskB);
   tcb[2].sp = initStack(&tcb[2], taskC);
+  tcb[3].sp = initStack(&tcb[3], taskD);
 
   cli();
   TCCR1A = 0;
