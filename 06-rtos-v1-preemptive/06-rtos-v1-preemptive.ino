@@ -41,23 +41,29 @@ typedef struct {
   uint16_t sp;                 // saved stack pointer
   uint8_t  stack[STACK_SIZE];
   uint16_t sleepTicks;
-  uint8_t state;  // this task's own stack
+  uint8_t state;
+  uint8_t priority;
+    // this task's own stack
 } TCB;
 
 TCB tcb[NUM_TASKS];
 volatile uint8_t current = 0;
-void pickNext(){
-  do{
-  current++;
-  if(current >= NUM_TASKS){
-    current = 0;
+void pickNext() {
+  uint8_t best = 3;          
+  uint8_t bestPrio = 0;
+  uint8_t i = current;
+
+  for (uint8_t n = 0; n < NUM_TASKS; n++) {
+    i++;                                
+    if (i >= NUM_TASKS) i = 0;           
+
+    if (tcb[i].state == READY && tcb[i].priority > bestPrio) {
+      best = i;                        
+      bestPrio = tcb[i].priority;
+    }
   }
 
-  }while (tcb[current].state != READY);
-
-  
-
-
+  current = best;
 }
 void updateSleep() {
   for (uint8_t i = 0; i < NUM_TASKS; i++) {
@@ -112,6 +118,7 @@ void lock(volatile uint8_t *m) {
     interrupts();   
     taskYield();
   }
+
 }
 void unlock(volatile uint8_t *m){
   *m =0;
@@ -147,9 +154,15 @@ void taskC(){
   
 }}
 
-void taskD(){
+
+void taskIdle(){
+
+  SMCR |= (1 << SE);
+  SMCR &= ~(1 << SM0);
+  SMCR &= ~(1 << SM1);
+  SMCR &= ~(1 << SM2);
   while(1){
-    
+    asm volatile("sleep");
   }
 }
 // ---------- RTOS core ----------
@@ -220,8 +233,15 @@ void setup() {
   tcb[0].sp = initStack(&tcb[0], taskA);
   tcb[1].sp = initStack(&tcb[1], taskB);
   tcb[2].sp = initStack(&tcb[2], taskC);
-  tcb[3].sp = initStack(&tcb[3], taskD);
+  tcb[3].sp = initStack(&tcb[3], taskIdle);
   tcb[4].sp = initStack(&tcb[4], taskMonitor);
+  tcb[0].priority = 2;
+  tcb[1].priority = 1;
+  tcb[2].priority = 1;
+  tcb[3].priority = 0;
+  tcb[4].priority = 3;
+
+  
 
   cli();
   TCCR1A = 0;
