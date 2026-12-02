@@ -31,35 +31,74 @@
   "out 0x3F, r0   \n" \
   "pop r0         \n" \
 )
-
+#define READY   0
+#define BLOCKED 1
 #define STACK_SIZE 160
-#define NUM_TASKS  4
+#define NUM_TASKS  5
 
 
 typedef struct {
   uint16_t sp;                 // saved stack pointer
-  uint8_t  stack[STACK_SIZE];  // this task's own stack
+  uint8_t  stack[STACK_SIZE];
+  uint16_t sleepTicks;
+  uint8_t state;  // this task's own stack
 } TCB;
 
 TCB tcb[NUM_TASKS];
 volatile uint8_t current = 0;
+void pickNext(){
+  do{
+  current++;
+  if(current >= NUM_TASKS){
+    current = 0;
+  }
+
+  }while (tcb[current].state != READY);
+
+  
 
 
+}
+void updateSleep() {
+  for (uint8_t i = 0; i < NUM_TASKS; i++) {
+    if (tcb[i].state == BLOCKED) {
+      tcb[i].sleepTicks--;
+      if (tcb[i].sleepTicks == 0) {
+        tcb[i].state = READY;
+      }
+    }
+  }
+}
 
 
 void taskYield() __attribute__((naked));
 void taskYield() {
   SAVE_CONTEXT();
   tcb[current].sp = SP;
-  current++;
-  if (current >= NUM_TASKS) {
-    current = 0;
-  }
+  
+  pickNext();
+ 
   TCNT1 = 0;                  // reset for full time
   SP = tcb[current].sp;
   RESTORE_CONTEXT();
   asm volatile("reti");
 }
+void taskDelay(uint16_t ms){
+  uint16_t ticks = ms / 10;
+  if(ticks == 0) ticks = 1;
+  noInterrupts();
+  tcb[current].sleepTicks =  ticks;
+
+  tcb[current].state =  BLOCKED;
+  interrupts();
+  taskYield();
+
+}
+
+
+
+
+
 // mutex init 
 volatile uint8_t serialMutex = 0;
 void lock(volatile uint8_t *m) {
@@ -85,7 +124,7 @@ void taskA() {
   DDRB |= (1 << PB5);
   while (1) {
     PINB = (1 << PB5);          // toggle the LED
-    delay(500);
+    taskDelay(500);
   }
 }
 
@@ -94,7 +133,7 @@ void taskB(){
     lock(&serialMutex);
     Serial.println("BBBBBBBBBBBBBBBBBBBBBB");
     unlock(&serialMutex);
-    delay(5);
+    taskDelay(1000);
 
   
 }}
@@ -103,19 +142,22 @@ void taskC(){
     lock(&serialMutex);
     Serial.println("CCCCCCCCCCCCCCCCCCCCCC");
     unlock(&serialMutex);
-    delay(5);
+    taskDelay(1500);
 
   
 }}
 
 void taskD(){
   while(1){
-    taskYield();
+    
   }
 }
 // ---------- RTOS core ----------
 
 uint16_t initStack(TCB *t, void (*task)()) {
+  for(int i = 0; i < STACK_SIZE; i++){
+    t->stack[i] = 0xAA;
+  }
   uint8_t *p = &t->stack[STACK_SIZE - 1];
   uint16_t addr = (uint16_t)task;
   *p-- = addr & 0xFF;          // return address, low byte
@@ -127,14 +169,39 @@ uint16_t initStack(TCB *t, void (*task)()) {
   }
   return (uint16_t)p;
 }
+uint16_t stackFree(TCB *t) {
+  uint16_t freespace = 0;
+  while (freespace < STACK_SIZE && t->stack[freespace] == 0xAA) {
+    freespace++;
+  }
+  return freespace;
+}
+
+void taskMonitor(){
+  while(1){
+    lock(&serialMutex);
+      for(int i=0; i < NUM_TASKS;i++){
+        Serial.print("task");
+
+        Serial.print(i);
+        Serial.print("free");
+        Serial.println(stackFree(&tcb[i]));
+
+      }
+
+      unlock(&serialMutex);
+      taskDelay(2000);     
+      
+    }
+  }
+
 
 ISR(TIMER1_COMPA_vect, ISR_NAKED) {
   SAVE_CONTEXT();
-  tcb[current].sp = SP;        // save the running task's SP
-  current++;                   // next task
-  if (current >= NUM_TASKS) {
-    current = 0;               // wrap around
-  }
+  tcb[current].sp = SP;
+  updateSleep();
+  pickNext();        // save the running task's SP
+ 
   SP = tcb[current].sp;        // switch to the next task's stack
   RESTORE_CONTEXT();
   asm volatile("reti");
@@ -154,6 +221,7 @@ void setup() {
   tcb[1].sp = initStack(&tcb[1], taskB);
   tcb[2].sp = initStack(&tcb[2], taskC);
   tcb[3].sp = initStack(&tcb[3], taskD);
+  tcb[4].sp = initStack(&tcb[4], taskMonitor);
 
   cli();
   TCCR1A = 0;
